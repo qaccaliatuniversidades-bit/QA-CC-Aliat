@@ -1379,6 +1379,18 @@ header{position:sticky;top:0;z-index:200;background:rgba(var(--bg-rgb),0.95);bac
       <div class="card-body" id="rep-necesidades" style="max-height:320px;overflow-y:auto"></div>
     </div>
   </div>
+
+  <!-- Campus y marca detectados por voz (IA) — al final de Reportes -->
+  <div class="card" style="margin-top:16px">
+    <div class="card-head"><span>🏫</span><h3>Campus y marca detectados por voz</h3></div>
+    <div class="card-body" id="rep-campus-detectado" style="max-height:460px;overflow-y:auto"></div>
+  </div>
+
+  <!-- Comparativo: tipo de campus atendido (voz) vs. tipo de campus del equipo (Headcount, ID Proyecto) -->
+  <div class="card" style="margin-top:16px">
+    <div class="card-head"><span>⚖️</span><h3>Campus atendidos vs. tipo de campus del equipo</h3></div>
+    <div class="card-body" id="rep-campus-tipo" style="max-height:620px;overflow-y:auto"></div>
+  </div>
 </div>
 </div>
 
@@ -4426,6 +4438,107 @@ async function transcribirAudioIA(file) {
   return r;
 }
 
+// ── Catálogo de campus y marcas de la red Aliat (cat_campus_marca.xlsx) ─────────────────────
+// Se usa para (1) darle a la IA la lista exacta al detectar el campus de la llamada y (2) validar
+// en código lo que devuelve (el nombre debe existir en el catálogo; la marca sale SIEMPRE del catálogo).
+const MARCAS_CAMPUS = {
+  'UNEA': 'Universidad de Estudios Avanzados',
+  'UTAN': 'Universidad Tangamanga',
+  'ULC/LA CONCORDIA': 'Universidad La Concordia',
+  'ETAC': 'Estudios Tecnológicos Avanzados para la Comunidad',
+  'CORBUSE': 'Corbusé',
+  'UVG': 'Universidad Valle del Grijalva'
+};
+const MARCAS_CAMPUS_ALIAS = { 'ulc': 'ULC/LA CONCORDIA', 'la concordia': 'ULC/LA CONCORDIA', 'concordia': 'ULC/LA CONCORDIA', 'ulc la concordia': 'ULC/LA CONCORDIA' };
+const CATALOGO_CAMPUS = [
+  { campus:'Aguascalientes',      marca:'UNEA', tipo:'Centralizado' },
+  { campus:'Ciudad Valles',       marca:'UTAN', tipo:'Descentralizado' },
+  { campus:'Fórum Internacional', marca:'ULC/LA CONCORDIA', alias:['Fórum'], tipo:'Centralizado' },
+  { campus:'Huasteca',            marca:'UTAN', alias:['Axtla de Terrazas', 'Axtla'], tipo:'Descentralizado' },
+  { campus:'Industrias',          marca:'UTAN', tipo:'Centralizado' },
+  { campus:'Saltillo',            marca:'UTAN', tipo:'Descentralizado' },
+  { campus:'Saucito',             marca:'UTAN', alias:['San Luis'], tipo:'Centralizado' },
+  { campus:'Tequis',              marca:'UTAN', tipo:'Centralizado' },
+  { campus:'Chalco',              marca:'ETAC', tipo:'Descentralizado' },
+  { campus:'Coacalco',            marca:'ETAC', tipo:'Descentralizado' },
+  { campus:'CEA SANTA MONICA',    marca:'CORBUSE', alias:['Santa Mónica'], tipo:'Descentralizado' },
+  { campus:'Tulancingo',          marca:'ETAC', tipo:'Descentralizado' },
+  { campus:'CEA VALLE',           marca:'CORBUSE', alias:['Parque Hundido/Valle', 'Parque Hundido'], tipo:'Descentralizado' },
+  { campus:'Alamar',              marca:'UNEA', tipo:'Centralizado' },
+  { campus:'Chihuahua',           marca:'UNEA', tipo:'Descentralizado' },
+  { campus:'Florido',             marca:'UNEA', tipo:'Centralizado' },
+  { campus:'Mexicali',            marca:'UNEA', tipo:'Descentralizado' },
+  { campus:'Coatzacoalcos',       marca:'UVG', tipo:'Descentralizado' },
+  { campus:'Comitán',             marca:'UVG', tipo:'Centralizado' },
+  { campus:'Pichucalco',          marca:'UVG', tipo:'Descentralizado' },
+  { campus:'Tapachula',           marca:'UVG', tipo:'Descentralizado' },
+  { campus:'Tuxtla',              marca:'UVG', alias:['Tuxtla Gutiérrez'], tipo:'Centralizado' },
+  { campus:'Villahermosa',        marca:'UVG', alias:['Tabasco'], tipo:'Descentralizado' },
+  // Campus que ya estaban en el catálogo de la Regla 5 pero no venían en cat_campus_marca.xlsx (marcas confirmadas por el usuario)
+  { campus:'Querétaro',           marca:'UNEA', tipo:'Descentralizado' },
+  { campus:'Campeche',            marca:'UVG', tipo:'Descentralizado' },
+  { campus:'Tlalnepantla',        marca:'ETAC', alias:['Tlalnepantla de Baz'], tipo:'Descentralizado' },
+  { campus:'Tlatelolco',          marca:'ETAC', tipo:'Descentralizado' }
+];
+const COLORES_MARCA_CAMPUS = { 'UNEA':'var(--blue)', 'UTAN':'var(--cyan)', 'ETAC':'var(--green)', 'UVG':'var(--orange)', 'CORBUSE':'var(--red)', 'ULC/LA CONCORDIA':'#a78bfa' };
+function _normTxtCampus(t) { return String(t == null ? '' : t).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim(); }
+// Texto del catálogo para el prompt de evaluación
+const CATALOGO_CAMPUS_PROMPT = CATALOGO_CAMPUS.map(c => `- ${c.campus} — ${c.marca || 'marca por confirmar'}${c.alias ? ' (también: ' + c.alias.join(', ') + ')' : ''}`).join('\n')
+  + '\nMARCAS: ' + Object.entries(MARCAS_CAMPUS).map(([k, v]) => `${k} = ${v}`).join(' · ');
+// Valida lo que devolvió la IA contra el catálogo → { campus, marca } (null si no coincide con nada)
+function resolverCampusDetectado(campusIA, marcaIA) {
+  const nc = _normTxtCampus(campusIA);
+  let entrada = null;
+  if (nc) entrada = CATALOGO_CAMPUS.find(c => _normTxtCampus(c.campus) === nc || (c.alias || []).some(a => _normTxtCampus(a) === nc)) || null;
+  if (entrada) return { campus: entrada.campus, marca: entrada.marca || null };
+  const nm = _normTxtCampus(marcaIA);
+  let marca = null;
+  if (nm) marca = Object.keys(MARCAS_CAMPUS).find(k => _normTxtCampus(k) === nm) || MARCAS_CAMPUS_ALIAS[nm] || null;
+  return { campus: null, marca };
+}
+
+
+// ── Tipo de campus (Centralizado / Descentralizado) ───────────────────────────────────────────
+// Del campus: viene del catálogo (columna "Tipo de campus" de cat_campus_marca.xlsx). Del asesor/supervisor:
+// se lee de "ID Proyecto" del Headcount (columna Q), que indica a qué tipo de campus atiende.
+function tipoCampusDeCampus(nombreCampus) {
+  const r = resolverCampusDetectado(nombreCampus, null);
+  const e = r.campus ? CATALOGO_CAMPUS.find(c => c.campus === r.campus) : null;
+  return (e && e.tipo) || null;
+}
+function tipoCampusDeProyecto(idProyecto) {
+  const n = _normTxtCampus(idProyecto);
+  if (!n) return null;
+  if (n.includes('descentral')) return 'Descentralizado'; // se revisa primero: "descentralizado" contiene "centralizado"
+  if (n.includes('central')) return 'Centralizado';
+  return null;
+}
+function tipoCampusAsesor(agente) { const hc = buscarAgenteEnHC(agente); return hc ? tipoCampusDeProyecto(hc.idProyecto) : null; }
+function _tipoCampusPorSupervisor(sup) {
+  const c = { Centralizado: 0, Descentralizado: 0 }; let sinTipo = 0;
+  Object.values(hcData).forEach(d => {
+    if (d.jefeDirecto !== sup || (d.status || '').trim() !== 'Activo operando') return;
+    const t = tipoCampusDeProyecto(d.idProyecto);
+    if (t) c[t]++; else sinTipo++;
+  });
+  const label = (c.Centralizado && c.Descentralizado) ? 'Mixto' : c.Centralizado ? 'Centralizado' : c.Descentralizado ? 'Descentralizado' : '—';
+  return { label, cen: c.Centralizado, des: c.Descentralizado, sinTipo };
+}
+function _tipoCampusSupervisorHtml(sup) {
+  const t = _tipoCampusPorSupervisor(sup);
+  const color = t.label === 'Centralizado' ? 'var(--cyan)' : t.label === 'Descentralizado' ? 'var(--orange)' : t.label === 'Mixto' ? 'var(--yellow)' : 'var(--muted)';
+  const det = `${t.cen} asesor(es) centralizado(s) · ${t.des} descentralizado(s)${t.sinTipo ? ' · ' + t.sinTipo + ' sin tipo reconocido' : ''}`;
+  return `<span style="color:${color};font-weight:600" title="${det}">${t.label}</span>`;
+}
+// Etiqueta con el campus detectado por voz (se muestra junto a las demás etiquetas de la evaluación)
+function tagCampusDetectado(r) {
+  const c = r && r.campus_detectado, m = r && r.marca_detectada;
+  if (!c && !m) return '';
+  const tipo = tipoCampusDeCampus(c);
+  const det = [c ? 'Campus detectado por voz: ' + c : 'Solo se mencionó la marca', m ? 'Marca: ' + m : '', tipo ? 'Tipo: ' + tipo : ''].filter(Boolean).join('&#10;');
+  return `<span class="tag tc" title="${det}">🏫 ${c || m}${c && m ? ' · ' + m : ''}</span>`;
+}
+
 async function evaluarTranscripcion(transcripcion, agente, tipo, campana, modelo, _unused, duracionSegundos) {
   const _infoIA = {}; // llamarIA anota aquí qué modelo respondió la evaluación
   // Validar que la transcripción tenga contenido evaluable
@@ -4776,6 +4889,8 @@ Evalúa del 0 al 100 cada criterio según la Cédula QA Aliat v4.0 y responde SO
   "necesidad_prospecto":{"categoria":"<ver catálogo abajo>","cita_textual":"...","detalle_otro":"<solo si categoria='otro'>"},
   ${esTrad ? '"oferta_onaliat_indebida":<true|false — ver REGLA 5>,\n  "condiciones_beca":<null si el asesor no habló de precio/mensualidades | {"inflacion":<true|false>,"sin_adeudos":<true|false>,"sin_reprobar":<true|false>,"promedio":<true|false>} — ver NOTA ETIQUETAS ADICIONALES>,\n  ' : ''}"es_online":<true|false — ver NOTA ETIQUETAS ADICIONALES>,
   "es_reagenda":<true|false — ver NOTA ETIQUETAS ADICIONALES>,
+  "campus_detectado":<nombre EXACTO del campus según el catálogo, o null — ver DETECCIÓN DE CAMPUS>,
+  "marca_detectada":<marca del catálogo (UNEA|UTAN|ULC/LA CONCORDIA|ETAC|CORBUSE|UVG) o null — ver DETECCIÓN DE CAMPUS>,
   "sentimiento_cliente":"<positivo|neutral|negativo>",
   "logro_objetivo":<true|false>,
   "nivel_urgencia":"<critica si score<60% pts activos | revisar si 60-80% | normal si >80%>",
@@ -4833,7 +4948,7 @@ Ejemplo de objeción que si requiere intentar primero lo presencial (SÍ sería 
 Ejemplo de caso (a), NUNCA oferta indebida así su ciudad tenga campus real (no confundir con el ejemplo anterior): el prospecto dice desde el inicio de la llamada "vivo en Coacalco y necesito que sea en línea" — aunque Coacalco SÍ tenga campus en el catálogo, esto es caso (a): el prospecto pidió la modalidad en línea por su cuenta, así que la Regla 5.1 NO aplica y el asesor atendiendo esa solicitud está bien. La diferencia con el ejemplo de Coacalco de arriba es quién lo pidió primero: ahí es el asesor quien ofrece OnAliat ante una objeción del prospecto que no pidió eso; aquí es el prospecto quien ya llegó pidiéndolo.
 
 CATÁLOGO DE CAMPUS FÍSICOS DE LA RED ALIAT (ciudad/municipio — estado):
-Coacalco de Berriozábal — Estado de México · Chalco de Díaz Covarrubias — Estado de México · Tlalnepantla de Baz — Estado de México · Ciudad de México (incluye Tlatelolco y Benito Juárez/Parque Hundido) — CDMX · Tulancingo de Bravo — Hidalgo · Campeche — Campeche · Coatzacoalcos — Veracruz · Comitán de Domínguez — Chiapas · Pichucalco — Chiapas · Tapachula — Chiapas · Tuxtla Gutiérrez — Chiapas · Villahermosa (Centro) — Tabasco · Aguascalientes (incluye Ejido Ojocaliente) — Aguascalientes · Saltillo — Coahuila · Querétaro — Querétaro · Tijuana (Alamar y Florido) — Baja California · Mexicali — Baja California · Chihuahua — Chihuahua · Axtla de Terrazas — San Luis Potosí · San Luis Potosí (ciudad) — San Luis Potosí.
+Coacalco de Berriozábal — Estado de México · Chalco de Díaz Covarrubias — Estado de México · Tlalnepantla de Baz — Estado de México · Ciudad de México (incluye Tlatelolco y Benito Juárez/Parque Hundido) — CDMX · Tulancingo de Bravo — Hidalgo · Campeche — Campeche · Coatzacoalcos — Veracruz · Comitán de Domínguez — Chiapas · Pichucalco — Chiapas · Tapachula — Chiapas · Tuxtla Gutiérrez — Chiapas · Villahermosa (Centro) — Tabasco · Aguascalientes (incluye Ejido Ojocaliente y el campus Fórum Internacional) — Aguascalientes · Saltillo — Coahuila · Querétaro — Querétaro · Tijuana (Alamar y Florido) — Baja California · Mexicali — Baja California · Chihuahua — Chihuahua · Axtla de Terrazas (campus Huasteca) — San Luis Potosí · San Luis Potosí (ciudad; incluye los campus Saucito —también conocido como San Luis—, Tequis e Industrias) — San Luis Potosí · Ciudad Valles — San Luis Potosí.
 Cualquier ciudad o estado que NO aparezca en esta lista se considera sin campus físico — imposibilidad geográfica real.` : ''}
 
 NOTA — ETIQUETAS ADICIONALES ("es_online" / "es_reagenda"${esTrad ? ' / "condiciones_beca"' : ''}): son puramente informativas para reportes, NO afectan ningún score.
@@ -4846,6 +4961,16 @@ ${esTrad ? `"condiciones_beca": si en la llamada el asesor cotizó precio (pago 
 - "promedio": que debe mantener un promedio mínimo de 8.5.
 Si el asesor NO habló de precio ni de mensualidades en toda la llamada, devuelve "condiciones_beca": null. Esto es solo un registro: no cambia ningún score, ni siquiera el de demo_precio.
 ` : ''}
+DETECCIÓN DE CAMPUS ("campus_detectado" / "marca_detectada") — informativo, NO afecta ningún score. Indica a qué campus se dirige esta llamada: el campus de interés del prospecto o al que el asesor lo invita/oferta (si se mencionan varios, el principal). La transcripción puede deformar nombres propios (ej. "Fórum" escrito "Forum", "Comitán" sin acento, "Tuxtla" como "Tustla"): usa el catálogo para reconocer esas variantes.
+CATÁLOGO (campus — marca):
+${CATALOGO_CAMPUS_PROMPT}
+Reglas:
+- "campus_detectado": el nombre EXACTO de la columna de campus del catálogo, o null si no se menciona o no se puede determinar con certeza. NO confundas marca con campus (UNEA, UTAN, ETAC, UVG, CORBUSE y ULC/LA CONCORDIA son MARCAS, no campus). No adivines el campus solo con la marca cuando esa marca tiene varios campus.
+- Si el asesor nombra solo la marca y esa marca tiene UN solo campus en el catálogo (ULC/LA CONCORDIA → Fórum Internacional), usa ese campus.
+- "Valle" por sí solo se refiere al campus CEA VALLE; "Universidad Valle del Grijalva" es la marca UVG, no ese campus — decide por el contexto de la llamada.
+- "marca_detectada": la marca del campus detectado (null si el catálogo dice "marca por confirmar"); si no hay campus pero se mencionó claramente una marca, esa marca; si no, null.
+- Usa SOLO lo que se dice en la llamada: ignora el campus que pudiera venir en el nombre del archivo o en la campaña.
+
 ESCALA DE PUNTUACIÓN (aplica a todos los criterios, EXCEPTO cuando la guía de un criterio específico defina su propio conjunto de valores):
 - 100: Lo realizó completo y correctamente — hay evidencia textual clara.
 - 75: Lo realizó pero incompleto o con errores menores.
@@ -5074,6 +5199,11 @@ ${naKeys.has('etq_control')?'':'etq_control (6.5) — Mute, tiempos de espera y 
     : (_cb && typeof _cb === 'object' && !_cb.sin_precio)
       ? { inflacion: !!_cb.inflacion, sin_adeudos: !!_cb.sin_adeudos, sin_reprobar: !!_cb.sin_reprobar, promedio: !!_cb.promedio }
       : { sin_precio: true };
+  { // Campus/marca detectados por voz: se validan contra el catálogo (la marca sale siempre del catálogo)
+    const _cm = resolverCampusDetectado(resultado.campus_detectado, resultado.marca_detectada);
+    resultado.campus_detectado = _cm.campus;
+    resultado.marca_detectada = _cm.marca;
+  }
   resultado.modelo_evaluacion_ia = _infoIA.modelo || null;
   const totalPeso = criteriosActivos.reduce((s,c) => s + (pesos[c.key]||0), 0) || 100;
   let ptsObtenidos = 0;
@@ -5320,7 +5450,7 @@ function renderResultado(r, transcripcionCompleta) {
   const antiguedad = calcularAntiguedad(hcFechaIng, r.fecha);
   const metaPill = (label, val, mono=false, color=null) =>
     `<div style="display:flex;align-items:center;gap:6px"><span style="font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.05em;text-transform:uppercase">${label}</span><span style="font-size:13px;font-weight:700;${mono?'font-family:var(--mono);':''}color:${color||'var(--text)'}">${val||'—'}</span></div>`;
-  document.getElementById('resultado-container').innerHTML=`${alertHtml}<div class="card" style="margin-top:${alertHtml?'12px':'0'}"><div class="result-hero"><div class="score-donut ${dc}"><span class="score-num">${scoreDisplay}</span></div><div class="result-info"><h2>${nombreCompleto||r.agente} — Calidad ${nivel}</h2><div class="tags">${modeloTag}<span class="tag ${tc}">${nivel}</span><span class="tag ${sc}">Prospecto ${r.sentimiento_cliente}</span><span class="tag ${r.logro_objetivo?'tg':'tr'}">${logroTxt}</span>${r.promo_condicionada?'<span class="tag ty">⚠️ Promo condicionada</span>':''}${r.es_online?'<span class="tag tc">🌐 Online</span>':''}${r.es_reagenda?'<span class="tag tp">🔁 Reagenda</span>':''}${tagCondicionesBeca(r)}${tagsModelosIA(r)}${durStr}${r.tipo?`<span class="tag tc">${r.tipo}</span>`:''}${r.campana?`<span class="tag tc">${r.campana}</span>`:''}</div></div><div style="margin-left:auto;padding-right:8px">${topBtn}</div></div>
+  document.getElementById('resultado-container').innerHTML=`${alertHtml}<div class="card" style="margin-top:${alertHtml?'12px':'0'}"><div class="result-hero"><div class="score-donut ${dc}"><span class="score-num">${scoreDisplay}</span></div><div class="result-info"><h2>${nombreCompleto||r.agente} — Calidad ${nivel}</h2><div class="tags">${modeloTag}<span class="tag ${tc}">${nivel}</span><span class="tag ${sc}">Prospecto ${r.sentimiento_cliente}</span><span class="tag ${r.logro_objetivo?'tg':'tr'}">${logroTxt}</span>${r.promo_condicionada?'<span class="tag ty">⚠️ Promo condicionada</span>':''}${r.es_online?'<span class="tag tc">🌐 Online</span>':''}${r.es_reagenda?'<span class="tag tp">🔁 Reagenda</span>':''}${tagCampusDetectado(r)}${tagCondicionesBeca(r)}${tagsModelosIA(r)}${durStr}${r.tipo?`<span class="tag tc">${r.tipo}</span>`:''}${r.campana?`<span class="tag tc">${r.campana}</span>`:''}</div></div><div style="margin-left:auto;padding-right:8px">${topBtn}</div></div>
 <div style="display:flex;gap:20px;padding:12px 24px;background:var(--surface2);border-bottom:1px solid var(--border);flex-wrap:wrap">
   ${metaPill('Asesor', nombreCompleto || (hcNoEncontrado ? `${r.agente} ⚠️` : r.agente))}
   ${hcPosicion   ? metaPill('Posición',   hcPosicion)   : ''}
@@ -6032,7 +6162,7 @@ function agregarResultadoBatch(item) {
         <div class="tags" style="flex-shrink:0">
           <span class="tag ${s>=80?'tg':s>=60?'ty':'tr'}">${niv}</span>
           <span class="tag ${r.sentimiento_cliente==='positivo'?'tg':r.sentimiento_cliente==='negativo'?'tr':'tb'}">Cliente ${r.sentimiento_cliente}</span>
-          <span class="tag ${r.logro_objetivo?'tg':'tr'}">${r.logro_objetivo?'✅ Cerró':'❌ Sin cierre'}</span>${r.promo_condicionada?'<span class="tag ty">⚠️ Promo condicionada</span>':''}${r.es_online?'<span class="tag tc">🌐 Online</span>':''}${r.es_reagenda?'<span class="tag tp">🔁 Reagenda</span>':''}${tagCondicionesBeca(r)}${tagsModelosIA(r)}${r.transcripcion_incompleta?'<span class="tag ty">✂️ Transcripción incompleta</span>':''}
+          <span class="tag ${r.logro_objetivo?'tg':'tr'}">${r.logro_objetivo?'✅ Cerró':'❌ Sin cierre'}</span>${r.promo_condicionada?'<span class="tag ty">⚠️ Promo condicionada</span>':''}${r.es_online?'<span class="tag tc">🌐 Online</span>':''}${r.es_reagenda?'<span class="tag tp">🔁 Reagenda</span>':''}${tagCampusDetectado(r)}${tagCondicionesBeca(r)}${tagsModelosIA(r)}${r.transcripcion_incompleta?'<span class="tag ty">✂️ Transcripción incompleta</span>':''}
           ${urgBadge}
         </div>
         <button class="btn-sm" onclick="verDetalle(${r.id})">Ver detalle</button>
@@ -6718,6 +6848,8 @@ function _renderReportesBody(data, kpiEl, esFiltradoAgente) {
   // Stage analysis
   renderEtapaAnalysis(data);
   renderNecesidadesProspecto(data);
+  renderCampusDetectado(data);
+  renderComparativoTipoCampus(data);
   // Scatter plots
   renderScatterPlot(data);
   renderAntiguedadScatter(data);
@@ -6833,6 +6965,121 @@ async function analizarNecesidadesHistorial() {
 
 // Renderiza la gráfica "Motivos principales de los prospectos" en Reportes.
 // Respeta los mismos datos ya filtrados (fecha/modelo) que el resto de Reportes.
+// Gráfico de campus/marca detectados por la IA a partir del audio (campo informativo de cada evaluación).
+// Solo cuenta las evaluaciones de Tradicional / CORBUSÉ / OnAliat hechas con la detección activa.
+function renderCampusDetectado(data) {
+  const el = document.getElementById('rep-campus-detectado');
+  if (!el) return;
+  const elegibles = data.filter(h => ['tradicional','onaliat','corbuse'].includes(h.modelo || 'tradicional'));
+  // Las llamadas que terminan en la modalidad en línea (es_online) se grafican como "Online", aunque se haya hablado de un campus.
+  const online = elegibles.filter(h => h.es_online);
+  const presenciales = elegibles.filter(h => !h.es_online);
+  const analizadas = presenciales.filter(h => 'campus_detectado' in h || 'marca_detectada' in h);
+  const sinAnalizar = presenciales.length - analizadas.length;
+  const identificadas = analizadas.filter(h => h.campus_detectado || h.marca_detectada);
+  const sinIdentificar = analizadas.length - identificadas.length;
+  if (!identificadas.length && !online.length) {
+    el.innerHTML = `<div class="empty-state" style="padding:24px"><p>Ninguna llamada de este período/filtro tiene campus o marca detectados todavía${sinAnalizar ? ` (${sinAnalizar} evaluación(es) anteriores a esta función no se pueden analizar sin volver a evaluarlas)` : ''}.</p></div>`;
+    return;
+  }
+  const porMarca = {};   // marca → { total, campus:{nombre:n} }
+  identificadas.forEach(h => {
+    const m = h.marca_detectada || 'Sin marca';
+    if (!porMarca[m]) porMarca[m] = { total: 0, campus: {} };
+    porMarca[m].total++;
+    if (h.campus_detectado) porMarca[m].campus[h.campus_detectado] = (porMarca[m].campus[h.campus_detectado] || 0) + 1;
+  });
+  const total = identificadas.length + online.length;
+  const marcas = Object.entries(porMarca).sort((a, b) => b[1].total - a[1].total);
+  const barra = (label, n, color, sub) => `
+    <div class="stage-bar-row">
+      <span class="stage-bar-label"${sub ? ' style="padding-left:14px;font-size:11px"' : ''}>${label}</span>
+      <div class="stage-bar-track"><div class="stage-bar-fill" style="width:${Math.max(2, Math.round(n / total * 100))}%;background:${color}"></div></div>
+      <span class="stage-bar-val">${n} (${Math.round(n / total * 100)}%)</span>
+    </div>`;
+  el.innerHTML = `
+    <p style="color:var(--muted);font-size:12px;margin-bottom:10px">
+      ${total} llamada(s) graficadas: ${identificadas.length} con campus o marca identificados y ${online.length} que van a Online${sinIdentificar ? ` · ${sinIdentificar} sin identificar (no se mencionó con claridad)` : ''}${sinAnalizar ? ` · ${sinAnalizar} anterior(es) a esta función, sin análisis` : ''}.
+    </p>
+    ${marcas.map(([m, info]) => {
+      const color = COLORES_MARCA_CAMPUS[m] || 'var(--muted)';
+      const nombreMarca = MARCAS_CAMPUS[m] ? `${m} — ${MARCAS_CAMPUS[m]}` : m;
+      const campus = Object.entries(info.campus).sort((a, b) => b[1] - a[1]);
+      const sinCampus = info.total - campus.reduce((s, [, n]) => s + n, 0);
+      return barra(nombreMarca, info.total, color, false)
+        + campus.map(([c, n]) => barra(c, n, color, true)).join('')
+        + (sinCampus > 0 ? barra('Solo mencionó la marca', sinCampus, color, true) : '');
+    }).join('')}
+    ${online.length ? (() => {
+      const mencionados = {};
+      online.forEach(h => { const c = h.campus_detectado || 'Sin campus mencionado'; mencionados[c] = (mencionados[c] || 0) + 1; });
+      return barra('🌐 Online (modalidad en línea)', online.length, '#94a3b8', false)
+        + Object.entries(mencionados).sort((a, b) => b[1] - a[1]).map(([c, n]) => barra(c === 'Sin campus mencionado' ? c : 'Mencionó ' + c, n, '#94a3b8', true)).join('');
+    })() : ''}
+  `;
+}
+
+// Compara, llamada por llamada, el tipo del campus que el asesor atendió (detectado por voz) contra el tipo de
+// campus que le corresponde por su ID Proyecto en el Headcount. Solo cuenta las llamadas donde ambos se conocen.
+function renderComparativoTipoCampus(data) {
+  const el = document.getElementById('rep-campus-tipo');
+  if (!el) return;
+  if (!Object.keys(hcData).length) {
+    el.innerHTML = `<div class="empty-state" style="padding:24px"><p>Carga el Headcount (Configuración) para comparar contra el tipo de campus de cada equipo.</p></div>`;
+    return;
+  }
+  const elegibles = data.filter(h => ['tradicional','onaliat','corbuse'].includes(h.modelo || 'tradicional'));
+  const filas = elegibles.map(h => {
+    const hcM = buscarAgenteEnHC(h.agente);
+    return { h, online: !!h.es_online, agente: hcM?.nombre || h.agente || '—', sup: hcM?.jefeDirecto || '(Sin supervisor)', proyecto: (hcM?.idProyecto || '').trim(),
+      tipoAsesor: tipoCampusDeProyecto(hcM?.idProyecto), campus: h.campus_detectado || null, tipoCampus: tipoCampusDeCampus(h.campus_detectado) };
+  });
+  const nOnline = filas.filter(f => f.online).length; // van a Online: no son "campus atendido", no se comparan
+  const fPres = filas.filter(f => !f.online);
+  const comparables = fPres.filter(f => f.tipoAsesor && f.tipoCampus);
+  const sinCampus = fPres.filter(f => !f.campus).length;
+  const campusSinTipo = fPres.filter(f => f.campus && !f.tipoCampus).length;
+  const asesorSinTipo = fPres.filter(f => !f.tipoAsesor).length;
+  const proyectosRaros = [...new Set(fPres.filter(f => !f.tipoAsesor && f.proyecto).map(f => f.proyecto))].slice(0, 6);
+  if (!comparables.length) {
+    el.innerHTML = `<div class="empty-state" style="padding:24px"><p>Todavía no hay llamadas comparables en este período/filtro (se necesita campus detectado con tipo conocido y un ID Proyecto del Headcount reconocible como Centralizado o Descentralizado).</p>
+      <p style="font-size:11px;color:var(--muted)">${nOnline} que van a Online · ${sinCampus} sin campus detectado · ${campusSinTipo} con campus sin tipo · ${asesorSinTipo} con asesor sin tipo reconocido${proyectosRaros.length ? ' (ID Proyecto no reconocidos: ' + proyectosRaros.join(', ') + ')' : ''}.</p></div>`;
+    return;
+  }
+  const coincide = f => f.tipoAsesor === f.tipoCampus;
+  const total = comparables.length, ok = comparables.filter(coincide).length;
+  const pctCls = p => p >= 80 ? 'cn-g' : p >= 60 ? 'cn-y' : 'cn-r';
+  const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
+  const TIPOS = ['Centralizado', 'Descentralizado'];
+  const celda = (ta, tc) => comparables.filter(f => f.tipoAsesor === ta && f.tipoCampus === tc).length;
+  const matriz = `<table class="ct" style="margin-bottom:14px"><thead><tr style="background:rgba(26,95,168,.2)">
+      <th class="left">Equipo del asesor (Headcount) ↓ · Campus atendido (voz) →</th><th style="text-align:center">Centralizado</th><th style="text-align:center">Descentralizado</th><th style="text-align:center">% en su tipo</th></tr></thead><tbody>
+      ${TIPOS.map(ta => { const n = TIPOS.reduce((x, tc) => x + celda(ta, tc), 0); const enSu = celda(ta, ta);
+        return `<tr><td class="left"><strong>${ta}</strong></td>${TIPOS.map(tc => `<td style="text-align:center" class="${tc === ta ? 'cn-g' : (celda(ta, tc) ? 'cn-r' : '')}">${celda(ta, tc)}</td>`).join('')}<td style="text-align:center;font-weight:700" class="${n ? pctCls(pct(enSu, n)) : ''}">${n ? pct(enSu, n) + '%' : '—'}</td></tr>`; }).join('')}
+    </tbody></table>`;
+  const porSup = {};
+  comparables.forEach(f => { (porSup[f.sup] = porSup[f.sup] || []).push(f); });
+  const filasSup = Object.entries(porSup).map(([sup, fs]) => ({ sup, n: fs.length, ok: fs.filter(coincide).length })).sort((a, b) => pct(a.ok, a.n) - pct(b.ok, b.n) || b.n - a.n);
+  const tablaSup = `<table class="ct" style="margin-bottom:14px"><thead><tr style="background:rgba(26,95,168,.2)">
+      <th class="left">Supervisor</th><th class="left">Tipo de equipo</th><th style="text-align:center">Llamadas<br>comparables</th><th style="text-align:center">En su tipo</th><th style="text-align:center">Fuera de su tipo</th><th style="text-align:center">% en su tipo</th></tr></thead><tbody>
+      ${filasSup.map(r => `<tr><td class="left">${r.sup}</td><td class="left">${_tipoCampusSupervisorHtml(r.sup)}</td><td style="text-align:center">${r.n}</td><td style="text-align:center">${r.ok}</td><td style="text-align:center" class="${r.n - r.ok ? 'cn-r' : ''}">${r.n - r.ok}</td><td style="text-align:center;font-weight:700" class="${pctCls(pct(r.ok, r.n))}">${pct(r.ok, r.n)}%</td></tr>`).join('')}
+    </tbody></table>`;
+  const porAse = {};
+  comparables.forEach(f => { const k = f.agente + '||' + f.sup; (porAse[k] = porAse[k] || { agente: f.agente, sup: f.sup, tipo: f.tipoAsesor, fs: [] }).fs.push(f); });
+  const filasAse = Object.values(porAse).map(a => ({ ...a, fuera: a.fs.filter(f => !coincide(f)) })).filter(a => a.fuera.length).sort((a, b) => b.fuera.length - a.fuera.length).slice(0, 20);
+  const tablaAse = filasAse.length ? `<div style="font-size:12px;font-weight:600;margin:4px 0 6px">Asesores con llamadas fuera de su tipo de campus (máx. 20)</div>
+    <table class="ct"><thead><tr style="background:rgba(26,95,168,.2)"><th class="left">Asesor</th><th class="left">Supervisor</th><th class="left">Su tipo</th><th style="text-align:center">Fuera / total</th><th class="left">Campus atendidos fuera de su tipo</th></tr></thead><tbody>
+      ${filasAse.map(a => { const cnt = {}; a.fuera.forEach(f => { cnt[f.campus] = (cnt[f.campus] || 0) + 1; });
+        return `<tr><td class="left">${a.agente}</td><td class="left">${a.sup}</td><td class="left">${a.tipo}</td><td style="text-align:center" class="cn-r">${a.fuera.length} / ${a.fs.length}</td><td class="left" style="font-size:11px">${Object.entries(cnt).sort((x, y) => y[1] - x[1]).map(([c, n]) => `${c}${n > 1 ? ' ×' + n : ''}`).join(', ')}</td></tr>`; }).join('')}
+    </tbody></table>` : `<p style="font-size:12px;color:var(--muted)">Ningún asesor tiene llamadas fuera de su tipo de campus en este período.</p>`;
+  el.innerHTML = `
+    <p style="color:var(--muted);font-size:12px;margin-bottom:10px">
+      De <strong>${total}</strong> llamada(s) comparables, <strong class="${pctCls(pct(ok, total))}">${ok} (${pct(ok, total)}%)</strong> fueron a campus del mismo tipo que el equipo del asesor y ${total - ok} a un tipo distinto.
+      Excluidas: ${nOnline} que van a Online · ${sinCampus} sin campus detectado · ${campusSinTipo} con campus sin tipo en el catálogo · ${asesorSinTipo} con asesor sin tipo reconocido en el Headcount${proyectosRaros.length ? ' (ID Proyecto no reconocidos: ' + proyectosRaros.join(', ') + ')' : ''}.
+    </p>
+    ${matriz}${tablaSup}${tablaAse}`;
+}
+
 function renderNecesidadesProspecto(data) {
   window._lastDataNecesidades = data; // para que analizarNecesidadesHistorial() respete el filtro de período/modelo activo
   const el = document.getElementById('rep-necesidades');
@@ -8457,7 +8704,7 @@ function renderTopCalls() {
       <span style="font-size:22px">⭐</span>
       <div style="flex:1;min-width:0">
         <div style="font-size:13px;font-weight:600;margin-bottom:4px">${h.agente} <span style="color:var(--muted);font-size:11px">· ${h.fecha}</span></div>
-        <div class="tags">${modeloTag}${prob}${dur}<span class="tag ${h.logro_objetivo?'tg':'tr'}">${h.logro_objetivo?'✅ Cerró':'Sin cierre'}</span>${h.promo_condicionada?'<span class="tag ty">⚠️ Promo condicionada</span>':''}${h.es_online?'<span class="tag tc">🌐 Online</span>':''}${h.es_reagenda?'<span class="tag tp">🔁 Reagenda</span>':''}${tagCondicionesBeca(h)}${tagsModelosIA(h)}${h.transcripcion_incompleta?'<span class="tag ty">✂️ Transcripción incompleta</span>':''}</div>
+        <div class="tags">${modeloTag}${prob}${dur}<span class="tag ${h.logro_objetivo?'tg':'tr'}">${h.logro_objetivo?'✅ Cerró':'Sin cierre'}</span>${h.promo_condicionada?'<span class="tag ty">⚠️ Promo condicionada</span>':''}${h.es_online?'<span class="tag tc">🌐 Online</span>':''}${h.es_reagenda?'<span class="tag tp">🔁 Reagenda</span>':''}${tagCampusDetectado(h)}${tagCondicionesBeca(h)}${tagsModelosIA(h)}${h.transcripcion_incompleta?'<span class="tag ty">✂️ Transcripción incompleta</span>':''}</div>
         <div style="font-size:12px;color:var(--muted);margin-top:4px;line-height:1.5">✓ ${(h.fortalezas||'').slice(0,80)}</div>
       </div>
       <div style="text-align:right;flex-shrink:0">
@@ -8848,6 +9095,7 @@ function _filaSupervisorHtml(f, tipo='normal') {
     <td class="left">${isGeneral?'—':f.turno}</td>
     <td class="left">${supCell}</td>
     <td class="left">${isTurno||isGeneral?'—':(f.campana||'—')}</td>
+    <td class="left">${isTurno||isGeneral?'—':_tipoCampusSupervisorHtml(f.supervisor)}</td>
     <td style="text-align:center">${f.plantilla||'—'}</td>
     <td style="text-align:center">${f.evaluados}</td>
     <td style="text-align:center;font-weight:600" class="${cobCls}">${cobStr}</td>
@@ -8862,7 +9110,7 @@ function _filaSupervisorHtml(f, tipo='normal') {
 
 function _tablaSupervisorDiaHTML(filas) {
   const THEAD = `<thead><tr style="background:rgba(26,95,168,.2)">
-    <th class="left">Fecha</th><th class="left">Turno</th><th class="left">Supervisor</th><th class="left">Campaña</th>
+    <th class="left">Fecha</th><th class="left">Turno</th><th class="left">Supervisor</th><th class="left">Campaña</th><th class="left">Tipo<br>campus</th>
     <th style="text-align:center">Plantilla<br>(en op.)</th>
     <th style="text-align:center">Asesores<br>eval.</th>
     <th style="text-align:center">Cobertura</th>
@@ -8880,7 +9128,7 @@ function _tablaSupervisorDiaHTML(filas) {
     filasTurno.forEach(f => { html += _filaSupervisorHtml(f); });
     const totTurno = _sumarFilasSupervisor(filasTurno, turno);
     if (totTurno) html += _filaSupervisorHtml(totTurno, 'total-turno');
-    html += `<tr><td colspan="13" style="height:8px;background:transparent;border:none"></td></tr>`;
+    html += `<tr><td colspan="14" style="height:8px;background:transparent;border:none"></td></tr>`;
   });
   const totGeneral = _sumarFilasSupervisor(filas, '—');
   if (totGeneral) html += _filaSupervisorHtml(totGeneral, 'total-general');
@@ -8987,7 +9235,7 @@ function renderReporteSupervisorSemana() {
     const dow = (dt.getDay()+6)%7;
     return `<th style="text-align:center">${DIAS[dow]}<br>${dt.toLocaleDateString('es-MX',{day:'2-digit',month:'2-digit'})}</th>`;
   }).join('');
-  const THEAD = `<thead><tr style="background:rgba(26,95,168,.2)"><th class="left">Turno</th><th class="left">Supervisor</th>${theadCols}<th style="text-align:center">Semanal</th></tr></thead>`;
+  const THEAD = `<thead><tr style="background:rgba(26,95,168,.2)"><th class="left">Turno</th><th class="left">Supervisor</th><th class="left">Tipo campus</th>${theadCols}<th style="text-align:center">Semanal</th></tr></thead>`;
 
   const turnos = [...new Set(Object.values(gruposSupTurno).map(g=>g.turno))].sort();
   let rows = '';
@@ -8996,17 +9244,17 @@ function renderReporteSupervisorSemana() {
     gruposTurno.forEach(g => {
       const celdas = diasConDatos.map(d => _celdaScorePQHtml(g.porDia[d])).join('');
       const todas = diasConDatos.flatMap(d => g.porDia[d] || []);
-      rows += `<tr><td class="left">${turno}</td><td class="left">${g.supervisor}</td>${celdas}${_celdaScorePQHtml(todas, true)}</tr>`;
+      rows += `<tr><td class="left">${turno}</td><td class="left">${g.supervisor}</td><td class="left">${_tipoCampusSupervisorHtml(g.supervisor)}</td>${celdas}${_celdaScorePQHtml(todas, true)}</tr>`;
     });
     const combinadaPorDia = {};
     diasConDatos.forEach(d => { combinadaPorDia[d] = gruposTurno.flatMap(g => g.porDia[d] || []); });
     const todasTurno = diasConDatos.flatMap(d => combinadaPorDia[d]);
     const celdasTotTurno = diasConDatos.map(d => _celdaScorePQHtml(combinadaPorDia[d])).join('');
-    rows += `<tr style="background:rgba(26,95,168,.15)"><td class="left" colspan="2" style="font-weight:700">Total Turno ${turno}</td>${celdasTotTurno}${_celdaScorePQHtml(todasTurno, true)}</tr>`;
+    rows += `<tr style="background:rgba(26,95,168,.15)"><td class="left" colspan="3" style="font-weight:700">Total Turno ${turno}</td>${celdasTotTurno}${_celdaScorePQHtml(todasTurno, true)}</tr>`;
   });
 
   const celdasGenerales = diasConDatos.map(d => _celdaScorePQHtml(porDia[d])).join('');
-  rows += `<tr style="background:rgba(26,95,168,.28)"><td class="left" colspan="2" style="font-weight:800">Total General</td>${celdasGenerales}${_celdaScorePQHtml(data, true)}</tr>`;
+  rows += `<tr style="background:rgba(26,95,168,.28)"><td class="left" colspan="3" style="font-weight:800">Total General</td>${celdasGenerales}${_celdaScorePQHtml(data, true)}</tr>`;
 
   cont.innerHTML = `
     <p style="font-size:11px;color:var(--muted);margin:0 0 8px">Cada celda muestra la calificación líder del día y, debajo en letra pequeña, su(s) punto(s) de quiebre (PQ).</p>
@@ -9561,7 +9809,7 @@ function exportarCSV() {
 
   const encabezadosFijos = [
     'Fecha llamada','Hora llamada','Fecha evaluación',
-    'Supervisor','Asesor','Modelo','Programa','Campaña','Archivo',
+    'Supervisor','Asesor','Modelo','Programa','Campaña','Campus detectado (voz)','Marca detectada (voz)','Tipo de campus detectado (voz)','Tipo de campus del asesor (HC)','Archivo',
     'Score (0-100)','Pts obtenidos','Pts activos','Prob. inscripción/pago (%)','Duración (min)',
     'Prospecto (sentimiento)','Logró objetivo','Nivel urgencia',
     'Evaluado por','Fortalezas','Áreas de mejora',
@@ -9588,6 +9836,10 @@ function exportarCSV() {
       modeloLabel,
       h.tipo||'',
       h.campana||'',
+      h.campus_detectado||'',
+      h.marca_detectada||'',
+      tipoCampusDeCampus(h.campus_detectado)||'',
+      tipoCampusAsesor(h.agente)||'',
       h.archivo||'',
       (()=>{ const _p=h.pts_activos; const _s=h.score_total||0; return _p ? Math.round(_s/_p*100) : _s; })(),
       h.score_total||'',
